@@ -143,7 +143,7 @@ fun fmtSize(b: Long): String = when {
 @Composable
 fun UabeApp() {
     val ctx = LocalContext.current
-    val engine: BundleEngine = DemoEngine
+    val engine: BundleEngine = RealEngine
 
     var bundleName by remember { mutableStateOf<String?>(null) }
     var bundleUri by remember { mutableStateOf<Uri?>(null) }
@@ -462,7 +462,7 @@ fun PreviewScreen(
     LaunchedEffect(t.id) {
         val b = withContext(Dispatchers.Default) {
             try {
-                engine.loadPreview(ctx, t, 1024)
+                engine.loadPreview(ctx, t, 2048)
             } catch (_: Exception) {
                 null
             }
@@ -497,13 +497,7 @@ fun PreviewScreen(
             ) {
                 val b = bmp
                 when {
-                    b != null -> Image(
-                        bitmap = b,
-                        contentDescription = t.name,
-                        contentScale = ContentScale.Fit,
-                        filterQuality = FilterQuality.Medium,
-                        modifier = Modifier.fillMaxSize()
-                    )
+                    b != null -> ZoomableImage(b, t.name)
                     failed -> Text("Preview tidak tersedia", color = Muted, textAlign = TextAlign.Center)
                     else -> CircularProgressIndicator()
                 }

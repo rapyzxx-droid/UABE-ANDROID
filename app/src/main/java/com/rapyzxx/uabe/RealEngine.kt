@@ -1,0 +1,96 @@
+package com.rapyzxx.uabe
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.net.Uri
+import android.opengl.*
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+
+/** Dekode ASTC lewat GPU HP (OpenGL offscreen). Alpha ditampilkan solid. */
+private fun decodeAstc(t: Tex, maxSize: Int): Bitmap {
+    // Unity 48..53 = ASTC RGB, 54..59 = RGBA; ukuran blok 4,5,6,8,10,12
+    require(t.format in 48..59) { "Format ${t.format} belum didukung" }
+    val glFormat = intArrayOf(0x93B0, 0x93B2, 0x93B4, 0x93B7, 0x93BB, 0x93BD)[(t.format - 48) % 6]
+    val block = intArrayOf(4, 5, 6, 8, 10, 12)[(t.format - 48) % 6]
+    val bytes = (t.width + block - 1) / block * ((t.height + block - 1) / block) * 16
+    val scale = minOf(1f, maxSize.toFloat() / maxOf(t.width, t.height))
+    val w = maxOf(1, (t.width * scale).toInt())
+    val h = maxOf(1, (t.height * scale).toInt())
+
+    val dpy = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
+    EGL14.eglInitialize(dpy, IntArray(1), 0, IntArray(1), 0)
+    val cfg = arrayOfNulls<EGLConfig>(1)
+    EGL14.eglChooseConfig(dpy, intArrayOf(EGL14.EGL_RENDERABLE_TYPE, 4, EGL14.EGL_SURFACE_TYPE, EGL14.EGL_PBUFFER_BIT,
+        EGL14.EGL_RED_SIZE, 8, EGL14.EGL_GREEN_SIZE, 8, EGL14.EGL_BLUE_SIZE, 8, EGL14.EGL_ALPHA_SIZE, 8,
+        EGL14.EGL_NONE), 0, cfg, 0, 1, IntArray(1), 0)
+    val ctx = EGL14.eglCreateContext(dpy, cfg[0], EGL14.EGL_NO_CONTEXT,
+        intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE), 0)
+    val surf = EGL14.eglCreatePbufferSurface(dpy, cfg[0],
+        intArrayOf(EGL14.EGL_WIDTH, w, EGL14.EGL_HEIGHT, h, EGL14.EGL_NONE), 0)
+    try {
+        check(EGL14.eglMakeCurrent(dpy, surf, surf, ctx)) { "OpenGL gagal" }
+        val prog = GLES20.glCreateProgram()
+        fun shader(type: Int, code: String) {
+            val s = GLES20.glCreateShader(type)
+            GLES20.glShaderSource(s, code); GLES20.glCompileShader(s); GLES20.glAttachShader(prog, s)
+        }
+        // v dibalik: data Unity mulai dari baris bawah
+        shader(GLES20.GL_VERTEX_SHADER,
+            "attribute vec2 p;varying vec2 v;void main(){v=vec2(p.x*.5+.5,.5-p.y*.5);gl_Position=vec4(p,0.,1.);}")
+        shader(GLES20.GL_FRAGMENT_SHADER,
+            "precision mediump float;varying vec2 v;uniform sampler2D s;void main(){gl_FragColor=vec4(texture2D(s,v).rgb,1.);}")
+        GLES20.glLinkProgram(prog); GLES20.glUseProgram(prog)
+
+        val tex = IntArray(1)
+        GLES20.glGenTextures(1, tex, 0)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, tex[0])
+        for (p in intArrayOf(GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_TEXTURE_MAG_FILTER))
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, p, GLES20.GL_LINEAR)
+        for (p in intArrayOf(GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_TEXTURE_WRAP_T))
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, p, GLES20.GL_CLAMP_TO_EDGE)
+        val data = ByteBuffer.allocateDirect(bytes)
+        data.put(t.data.duplicate().apply { position(0); limit(bytes) }).position(0)
+        GLES20.glCompressedTexImage2D(GLES20.GL_TEXTURE_2D, 0, glFormat, t.width, t.height, 0, bytes, data)
+        check(GLES20.glGetError() == 0) { "GPU menolak tekstur ASTC" }
+
+        val quad = ByteBuffer.allocateDirect(32).order(ByteOrder.nativeOrder()).asFloatBuffer()
+        quad.put(floatArrayOf(-1f, -1f, 1f, -1f, -1f, 1f, 1f, 1f)).position(0)
+        val a = GLES20.glGetAttribLocation(prog, "p")
+        GLES20.glEnableVertexAttribArray(a)
+        GLES20.glVertexAttribPointer(a, 2, GLES20.GL_FLOAT, false, 0, quad)
+        GLES20.glViewport(0, 0, w, h)
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+        val px = ByteBuffer.allocateDirect(w * h * 4)
+        GLES20.glReadPixels(0, 0, w, h, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, px)
+        return Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).apply { copyPixelsFromBuffer(px) }
+    } finally {
+        EGL14.eglMakeCurrent(dpy, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
+        EGL14.eglDestroySurface(dpy, surf)
+        EGL14.eglDestroyContext(dpy, ctx)
+    }
+}
+
+object RealEngine : BundleEngine {
+    override val connected = true
+    private var textures: Map<Long, Tex> = emptyMap()
+
+    override fun listTextures(ctx: Context, bundle: Uri): List<TexItem> {
+        textures = emptyMap()
+        val bytes = ctx.contentResolver.openInputStream(bundle)!!.use { it.readBytes() }
+        textures = readTextures(bytes).associateBy { it.id }
+        return textures.values.map { TexItem(it.name, it.id, it.data.limit().toLong()) }
+    }
+
+    override fun loadPreview(ctx: Context, item: TexItem, maxSize: Int): Bitmap? =
+        textures[item.id]?.let { decodeAstc(it, maxSize) }
+
+    override fun exportPng(ctx: Context, item: TexItem, dest: Uri): String {
+        val bmp = decodeAstc(textures.getValue(item.id), 4096)
+        ctx.contentResolver.openOutputStream(dest)!!.use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        return "PNG disimpan"
+    }
+
+    override fun importPng(ctx: Context, item: TexItem, src: Uri) = "Import belum tersedia"
+    override fun saveBundle(ctx: Context, dest: Uri) = "Simpan bundle belum tersedia"
+}
