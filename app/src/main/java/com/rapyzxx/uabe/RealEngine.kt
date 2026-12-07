@@ -75,10 +75,14 @@ object RealEngine : BundleEngine {
     override val connected = true
     private var textures: Map<Long, Tex> = emptyMap()
 
+    private var source: ByteArray? = null
+
     override fun listTextures(ctx: Context, bundle: Uri): List<TexItem> {
         textures = emptyMap()
+        source = null
         val bytes = ctx.contentResolver.openInputStream(bundle)!!.use { it.readBytes() }
         textures = readTextures(bytes).associateBy { it.id }
+        source = bytes
         return textures.values.map { TexItem(it.name, it.id, it.data.limit().toLong()) }
     }
 
@@ -92,5 +96,10 @@ object RealEngine : BundleEngine {
     }
 
     override fun importPng(ctx: Context, item: TexItem, src: Uri) = "Import belum tersedia"
-    override fun saveBundle(ctx: Context, dest: Uri) = "Simpan bundle belum tersedia"
+    override fun saveBundle(ctx: Context, dest: Uri): String {
+        // Dari memori, jadi aman walau tujuannya file yang sama
+        val bytes = source ?: return "Belum ada bundle"
+        ctx.contentResolver.openOutputStream(dest, "wt")!!.use { it.write(bytes) }
+        return "Bundle disimpan"
+    }
 }
