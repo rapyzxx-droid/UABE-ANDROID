@@ -1,2 +1,2 @@
 # UABE-ANDROID
-Alpha Version 
+Aplikasi Android untuk melihat dan mengganti tekstur (Texture2D) di bundle Unity. Tahap ini: tampilan (UI) dulu.
