@@ -5,7 +5,8 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 class Tex(val id: Long, val name: String, val width: Int, val height: Int,
-          val format: Int, val data: ByteBuffer)
+          val format: Int, val data: ByteBuffer,
+          val node: String, val entry: Int, val start: Int, val size: Int)
 
 private fun ByteBuffer.skip(n: Int) { position(position() + n) }
 private fun ByteBuffer.align() { position((position() + 3) and 3.inv()) }
@@ -42,11 +43,14 @@ private fun unpack(src: ByteArray, size: Int, flags: Int): ByteArray = when (fla
     else -> error("Kompresi bundle belum didukung (LZMA)")
 }
 
+class Node(val name: String, val off: Int, val size: Int, val flags: Int)
+class Unpacked(val version: Int, val player: String, val engine: String, val data: ByteArray, val nodes: List<Node>)
+
 /** UnityFS + SerializedFile versi 17 (Unity 2018.4), hanya Texture2D. */
-fun readTextures(file: ByteArray): List<Tex> {
+fun unpackBundle(file: ByteArray): Unpacked {
     val h = ByteBuffer.wrap(file)
     require(h.cstr() == "UnityFS") { "Bukan bundle UnityFS" }
-    h.int; h.cstr(); h.cstr(); h.long
+    val version = h.int; val player = h.cstr(); val engine = h.cstr(); h.long
     val cSize = h.int; val uSize = h.int; val flags = h.int
     val atEnd = flags and 0x80 != 0
     val packed = ByteArray(cSize)
@@ -60,11 +64,17 @@ fun readTextures(file: ByteArray): List<Tex> {
         val src = ByteArray(c); h.get(src)
         System.arraycopy(unpack(src, u, f), 0, all, at, u); at += u
     }
-    val nodes = HashMap<String, Pair<Int, Int>>()
-    repeat(info.int) {
-        val off = info.long.toInt(); val size = info.long.toInt(); info.int
-        nodes[info.cstr()] = off to size
+    val list = List(info.int) {
+        val off = info.long.toInt(); val size = info.long.toInt(); val f = info.int
+        Node(info.cstr(), off, size, f)
     }
+    return Unpacked(version, player, engine, all, list)
+}
+
+fun readTextures(file: ByteArray): List<Tex> {
+    val u = unpackBundle(file)
+    val all = u.data
+    val nodes = u.nodes.associate { it.name to (it.off to it.size) }
 
     val out = ArrayList<Tex>()
     for ((name, node) in nodes) {
@@ -87,7 +97,7 @@ fun readTextures(file: ByteArray): List<Tex> {
         }
         repeat(b.int) {
             b.align()
-            val id = b.long; val start = b.int; val size = b.int; val type = b.int
+            val id = b.long; val entry = b.position(); val start = b.int; val size = b.int; val type = b.int
             if (classes[type] == 28) {
                 val o = all.part(node.first + dataStart + start, size).order(ByteOrder.LITTLE_ENDIAN)
                 val texName = o.str()
@@ -107,9 +117,65 @@ fun readTextures(file: ByteArray): List<Tex> {
                     val res = nodes[o.str().substringAfterLast('/')]
                     if (res == null) ByteBuffer.allocate(0) else all.part(res.first + off, sz)
                 }
-                out.add(Tex(id, texName, w, ht, format, data))
+                out.add(Tex(id, texName, w, ht, format, data, name, entry, dataStart + start, size))
             }
         }
     }
     return out
+}
+
+private fun le(vararg v: Int): ByteArray =
+    ByteBuffer.allocate(v.size * 4).order(ByteOrder.LITTLE_ENDIAN).apply { v.forEach { putInt(it) } }.array()
+
+/** Ganti isi satu tekstur dengan RGBA32, lalu susun ulang bundle tanpa kompresi. */
+fun replaceTexture(file: ByteArray, t: Tex, rgba: ByteArray): ByteArray {
+    val u = unpackBundle(file)
+    val parts = u.nodes.map { u.data.copyOfRange(it.off, it.off + it.size) }.toMutableList()
+    val i = u.nodes.indexOfFirst { it.name == t.node }
+    val sf = parts[i]
+    val obj = sf.copyOfRange(t.start, t.start + t.size)
+    val nameLen = ByteBuffer.wrap(obj).order(ByteOrder.LITTLE_ENDIAN).int
+    val p = (4 + nameLen + 3) and 3.inv()
+    val neu = ByteArrayOutputStream().apply {
+        write(obj, 0, p + 16)
+        write(le(rgba.size, 4, 1))        // ukuran, RGBA32, 1 mip
+        write(obj, p + 28, 48)
+        write(le(rgba.size)); write(rgba)
+        write(le(0, 0, 0))                // tidak pakai .resS lagi
+    }.toByteArray()
+
+    // Objek baru ditaruh di akhir, tabel objek diarahkan ke sana
+    val at = (sf.size + 7) and 7.inv()
+    val out = sf.copyOf(at + neu.size)
+    neu.copyInto(out, at)
+    val head = ByteBuffer.wrap(out)
+    val dataStart = head.getInt(12)
+    head.putInt(4, out.size)
+    head.order(ByteOrder.LITTLE_ENDIAN).putInt(t.entry, at - dataStart).putInt(t.entry + 4, neu.size)
+    parts[i] = out
+
+    val total = parts.sumOf { it.size }
+    val infoBytes = ByteArrayOutputStream()
+    java.io.DataOutputStream(infoBytes).run {
+        write(ByteArray(16))
+        writeInt(1); writeInt(total); writeInt(total); writeShort(0x40)
+        writeInt(parts.size)
+        var off = 0L
+        u.nodes.forEachIndexed { n, node ->
+            writeLong(off); writeLong(parts[n].size.toLong()); writeInt(node.flags)
+            writeBytes(node.name); write(0)
+            off += parts[n].size
+        }
+    }
+    val info = infoBytes.toByteArray()
+    val result = ByteArrayOutputStream()
+    java.io.DataOutputStream(result).run {
+        writeBytes("UnityFS"); write(0); writeInt(u.version)
+        writeBytes(u.player); write(0); writeBytes(u.engine); write(0)
+        val length = result.size() + 20 + info.size + total
+        writeLong(length.toLong()); writeInt(info.size); writeInt(info.size); writeInt(0x40)
+        write(info)
+        parts.forEach { write(it) }
+    }
+    return result.toByteArray()
 }

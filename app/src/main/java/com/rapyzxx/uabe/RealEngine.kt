@@ -2,6 +2,7 @@ package com.rapyzxx.uabe
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.opengl.*
 import java.nio.ByteBuffer
@@ -9,6 +10,12 @@ import java.nio.ByteOrder
 
 /** Dekode ASTC lewat GPU HP (OpenGL offscreen). Alpha ditampilkan solid. */
 private fun decodeAstc(t: Tex, maxSize: Int): Bitmap {
+    if (t.format == 4) { // RGBA32 hasil import
+        val raw = Bitmap.createBitmap(t.width, t.height, Bitmap.Config.ARGB_8888)
+        raw.copyPixelsFromBuffer(t.data.duplicate())
+        val m = android.graphics.Matrix().apply { preScale(1f, -1f) }
+        return Bitmap.createBitmap(raw, 0, 0, t.width, t.height, m, true)
+    }
     // Unity 48..53 = ASTC RGB, 54..59 = RGBA; ukuran blok 4,5,6,8,10,12
     require(t.format in 48..59) { "Format ${t.format} belum didukung" }
     val glFormat = intArrayOf(0x93B0, 0x93B2, 0x93B4, 0x93B7, 0x93BB, 0x93BD)[(t.format - 48) % 6]
@@ -83,8 +90,10 @@ object RealEngine : BundleEngine {
         val bytes = ctx.contentResolver.openInputStream(bundle)!!.use { it.readBytes() }
         textures = readTextures(bytes).associateBy { it.id }
         source = bytes
-        return textures.values.map { TexItem(it.name, it.id, it.data.limit().toLong()) }
+        return items()
     }
+
+    fun items() = textures.values.map { TexItem(it.name, it.id, it.data.limit().toLong()) }
 
     override fun loadPreview(ctx: Context, item: TexItem, maxSize: Int): Bitmap? =
         textures[item.id]?.let { decodeAstc(it, maxSize) }
@@ -95,7 +104,26 @@ object RealEngine : BundleEngine {
         return "PNG disimpan"
     }
 
-    override fun importPng(ctx: Context, item: TexItem, src: Uri) = "Import belum tersedia"
+    override fun importPng(ctx: Context, item: TexItem, src: Uri): String {
+        val bytes = source ?: return "Belum ada bundle"
+        val t = textures.getValue(item.id)
+        val png = ctx.contentResolver.openInputStream(src)!!.use { BitmapFactory.decodeStream(it) }
+            ?: return "PNG tidak bisa dibaca"
+        val bmp = Bitmap.createScaledBitmap(png, t.width, t.height, true)
+        val px = IntArray(t.width * t.height)
+        bmp.getPixels(px, 0, t.width, 0, 0, t.width, t.height)
+        val rgba = ByteArray(px.size * 4)
+        var o = 0
+        for (y in t.height - 1 downTo 0) for (x in 0 until t.width) {
+            val c = px[y * t.width + x]
+            rgba[o++] = (c shr 16).toByte(); rgba[o++] = (c shr 8).toByte()
+            rgba[o++] = c.toByte(); rgba[o++] = -1   // selalu solid
+        }
+        val neu = replaceTexture(bytes, t, rgba)
+        textures = readTextures(neu).associateBy { it.id }
+        source = neu
+        return "Import berhasil. Tekan EXPORT untuk menyimpan"
+    }
     override fun saveBundle(ctx: Context, dest: Uri): String {
         // Dari memori, jadi aman walau tujuannya file yang sama
         val bytes = source ?: return "Belum ada bundle"

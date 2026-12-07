@@ -215,7 +215,14 @@ fun UabeApp() {
     }
     val importPng = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         val t = pending
-        if (uri != null && t != null) runIo { engine.importPng(ctx, t, uri) }
+        if (uri != null && t != null) scope.launch {
+            val msg = withContext(Dispatchers.IO) {
+                try { engine.importPng(ctx, t, uri) } catch (e: Throwable) { "Gagal: ${e.message}" }
+            }
+            preview = null
+            allItems = RealEngine.items()
+            toast(msg)
+        }
     }
 
     fun startExport(t: TexItem) {
