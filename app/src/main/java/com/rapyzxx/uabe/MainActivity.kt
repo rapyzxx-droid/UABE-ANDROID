@@ -1,15 +1,18 @@
 package com.rapyzxx.uabe
 
+import android.app.Activity
 import android.content.Context
 import android.net.Uri
 import android.os.Bundle
 import android.provider.OpenableColumns
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -18,6 +21,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
@@ -33,6 +37,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -45,6 +50,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -53,13 +60,19 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private val Bg = Color(0xFF0A0A0C)
 private val Panel = Color(0xFF1C1F2A)
@@ -67,11 +80,16 @@ private val Line = Color(0xFF3A3D48)
 private val Muted = Color(0xFF9A9DA8)
 private val Accent = Color(0xFFB7C4FF)
 
+private val RowShape = RoundedCornerShape(20.dp)
+private val ThumbShape = RoundedCornerShape(12.dp)
+private val PillShape = RoundedCornerShape(50)
+
 enum class SortMode(val label: String) { NAME("Nama"), SIZE("Ukuran"), ID("ID") }
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        requestHighRefreshRate(this)
         setContent {
             MaterialTheme(
                 colorScheme = darkColorScheme(
@@ -85,6 +103,22 @@ class MainActivity : ComponentActivity() {
                 UabeApp()
             }
         }
+    }
+}
+
+/** Minta layar pakai refresh rate tertinggi (90/120 Hz) pada resolusi yang sama. */
+@Suppress("DEPRECATION")
+private fun requestHighRefreshRate(activity: Activity) {
+    try {
+        val d = activity.windowManager.defaultDisplay ?: return
+        val cur = d.mode
+        val best = d.supportedModes
+            .filter { it.physicalWidth == cur.physicalWidth && it.physicalHeight == cur.physicalHeight }
+            .maxByOrNull { it.refreshRate } ?: return
+        val lp = activity.window.attributes
+        lp.preferredDisplayModeId = best.modeId
+        activity.window.attributes = lp
+    } catch (_: Throwable) {
     }
 }
 
@@ -122,30 +156,57 @@ fun UabeApp() {
     var actionItem by remember { mutableStateOf<TexItem?>(null) }
     var pending by remember { mutableStateOf<TexItem?>(null) }
 
+    val scope = rememberCoroutineScope()
+    var loading by remember { mutableStateOf(false) }
+    var shown by remember { mutableStateOf<List<TexItem>>(emptyList()) }
+
     fun toast(s: String) = Toast.makeText(ctx, s, Toast.LENGTH_SHORT).show()
+
+    // Kerjaan berat (baca/tulis bundle) jalan di IO thread, bukan di main thread.
+    fun runIo(block: () -> String) {
+        scope.launch {
+            val msg = withContext(Dispatchers.IO) {
+                try {
+                    block()
+                } catch (e: Exception) {
+                    "Gagal: ${e.message}"
+                }
+            }
+            toast(msg)
+        }
+    }
 
     val openBundle = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             bundleUri = uri
             bundleName = displayName(ctx, uri)
-            allItems = engine.listTextures(ctx, uri)
             query = ""
+            scope.launch {
+                loading = true
+                allItems = try {
+                    withContext(Dispatchers.IO) { engine.listTextures(ctx, uri) }
+                } catch (e: Exception) {
+                    toast("Gagal membuka bundle: ${e.message}")
+                    emptyList()
+                }
+                loading = false
+            }
         }
     }
     val saveBundle = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/octet-stream")
     ) { uri ->
-        if (uri != null) toast(engine.saveBundle(ctx, uri))
+        if (uri != null) runIo { engine.saveBundle(ctx, uri) }
     }
     val exportPng = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("image/png")
     ) { uri ->
         val t = pending
-        if (uri != null && t != null) toast(engine.exportPng(ctx, t, uri))
+        if (uri != null && t != null) runIo { engine.exportPng(ctx, t, uri) }
     }
     val importPng = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         val t = pending
-        if (uri != null && t != null) toast(engine.importPng(ctx, t, uri))
+        if (uri != null && t != null) runIo { engine.importPng(ctx, t, uri) }
     }
 
     fun startExport(t: TexItem) {
@@ -158,15 +219,27 @@ fun UabeApp() {
         importPng.launch(arrayOf("image/png"))
     }
 
-    val shown = remember(allItems, query, sortMode) {
-        val f = allItems.filter { it.name.contains(query.trim(), ignoreCase = true) }
-        when (sortMode) {
-            SortMode.NAME -> f.sortedBy { it.name.lowercase() }
-            SortMode.SIZE -> f.sortedByDescending { it.size }
-            SortMode.ID -> f.sortedBy { it.id }
+    // Filter + sort di background, dengan debounce saat mengetik.
+    LaunchedEffect(allItems, query, sortMode) {
+        if (query.isNotEmpty()) delay(150)
+        val q = query.trim().lowercase()
+        val src = allItems
+        val mode = sortMode
+        shown = withContext(Dispatchers.Default) {
+            val f = if (q.isEmpty()) src else src.filter { it.nameLower.contains(q) }
+            when (mode) {
+                SortMode.NAME -> f.sortedBy { it.nameLower }
+                SortMode.SIZE -> f.sortedByDescending { it.size }
+                SortMode.ID -> f.sortedBy { it.id }
+            }
         }
     }
 
+    // Lambda stabil -> baris yang tidak berubah di-skip saat scroll.
+    val onRowClick = remember { { t: TexItem -> preview = t } }
+    val onRowLong = remember { { t: TexItem -> actionItem = t } }
+
+    Box(Modifier.fillMaxSize()) {
     Surface(Modifier.fillMaxSize(), color = Bg) {
         Column(Modifier.fillMaxSize()) {
             // Bar atas
@@ -264,7 +337,11 @@ fun UabeApp() {
             Spacer(Modifier.height(12.dp))
 
             // Daftar Texture2D
-            if (shown.isEmpty()) {
+            if (loading) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator()
+                }
+            } else if (shown.isEmpty()) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Text(
                         if (bundleName == null) "Belum ada bundle" else "Tidak ada Texture2D",
@@ -279,15 +356,24 @@ fun UabeApp() {
                     ),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    items(shown, key = { it.id }) { t ->
-                        TexRow(
-                            t,
-                            onClick = { preview = t },
-                            onLong = { actionItem = t }
-                        )
+                    items(shown, key = { it.id }, contentType = { "tex" }) { t ->
+                        TexRow(t, onClick = onRowClick, onLong = onRowLong)
                     }
                 }
             }
+        }
+    }
+
+        // Layar preview: overlay biasa (tanpa Dialog/window baru) -> buka lebih cepat
+        val p = preview
+        if (p != null) {
+            PreviewScreen(
+                engine = engine,
+                t = p,
+                onClose = { preview = null },
+                onExport = { startExport(p) },
+                onImport = { startImport(p) }
+            )
         }
     }
 
@@ -308,17 +394,6 @@ fun UabeApp() {
             containerColor = Panel
         )
     }
-
-    // Layar preview
-    val p = preview
-    if (p != null) {
-        PreviewScreen(
-            t = p,
-            onClose = { preview = null },
-            onExport = { startExport(p) },
-            onImport = { startImport(p) }
-        )
-    }
 }
 
 @Composable
@@ -335,20 +410,20 @@ fun ActionRow(label: String, onClick: () -> Unit) {
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun TexRow(t: TexItem, onClick: () -> Unit, onLong: () -> Unit) {
+fun TexRow(t: TexItem, onClick: (TexItem) -> Unit, onLong: (TexItem) -> Unit) {
     Row(
         Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(20.dp))
-            .border(1.dp, Line, RoundedCornerShape(20.dp))
-            .combinedClickable(onClick = onClick, onLongClick = onLong)
+            .clip(RowShape)
+            .border(1.dp, Line, RowShape)
+            .combinedClickable(onClick = { onClick(t) }, onLongClick = { onLong(t) })
             .padding(14.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(
             Modifier
                 .size(52.dp)
-                .clip(RoundedCornerShape(12.dp))
+                .clip(ThumbShape)
                 .background(Panel),
             contentAlignment = Alignment.Center
         ) {
@@ -357,15 +432,12 @@ fun TexRow(t: TexItem, onClick: () -> Unit, onLong: () -> Unit) {
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
             Text(t.name, fontSize = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(
-                "id: ${t.id} • ${fmtSize(t.size)}",
-                fontSize = 13.sp, color = Muted, maxLines = 1, overflow = TextOverflow.Ellipsis
-            )
+            Text(t.subtitle, fontSize = 13.sp, color = Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         Spacer(Modifier.width(10.dp))
         Box(
             Modifier
-                .clip(RoundedCornerShape(50))
+                .clip(PillShape)
                 .background(Panel)
                 .padding(horizontal = 12.dp, vertical = 6.dp)
         ) {
@@ -375,37 +447,79 @@ fun TexRow(t: TexItem, onClick: () -> Unit, onLong: () -> Unit) {
 }
 
 @Composable
-fun PreviewScreen(t: TexItem, onClose: () -> Unit, onExport: () -> Unit, onImport: () -> Unit) {
-    Dialog(
-        onDismissRequest = onClose,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+fun PreviewScreen(
+    engine: BundleEngine,
+    t: TexItem,
+    onClose: () -> Unit,
+    onExport: () -> Unit,
+    onImport: () -> Unit
+) {
+    val ctx = LocalContext.current
+    BackHandler(onBack = onClose)
+
+    var bmp by remember(t.id) { mutableStateOf<ImageBitmap?>(null) }
+    var failed by remember(t.id) { mutableStateOf(false) }
+    LaunchedEffect(t.id) {
+        val b = withContext(Dispatchers.Default) {
+            try {
+                engine.loadPreview(ctx, t, 1024)
+            } catch (_: Exception) {
+                null
+            }
+        }
+        if (b != null) bmp = b.asImageBitmap() else failed = true
+    }
+
+    Surface(
+        Modifier
+            .fillMaxSize()
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = {}
+            ),
+        color = Bg
     ) {
-        Surface(Modifier.fillMaxSize(), color = Bg) {
-            Column(Modifier.padding(16.dp)) {
-                TextButton(onClick = onClose) { Text("‹ Kembali") }
-                Spacer(Modifier.height(8.dp))
-                Text(t.name, fontSize = 22.sp)
-                Text("id: ${t.id} • ${fmtSize(t.size)} • Texture2D", fontSize = 13.sp, color = Muted)
-                Spacer(Modifier.height(16.dp))
-                Box(
-                    Modifier
-                        .fillMaxWidth()
-                        .aspectRatio(1f)
-                        .clip(RoundedCornerShape(20.dp))
-                        .background(Panel)
-                        .border(1.dp, Line, RoundedCornerShape(20.dp)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        "Preview tampil di sini\n(engine belum tersambung)",
-                        color = Muted, textAlign = TextAlign.Center
+        Column(Modifier.padding(16.dp)) {
+            TextButton(onClick = onClose) { Text("‹ Kembali") }
+            Spacer(Modifier.height(8.dp))
+            Text(t.name, fontSize = 22.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(t.infoLine, fontSize = 13.sp, color = Muted)
+            Spacer(Modifier.height(16.dp))
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(1f)
+                    .clip(RowShape)
+                    .background(Panel)
+                    .border(1.dp, Line, RowShape),
+                contentAlignment = Alignment.Center
+            ) {
+                val b = bmp
+                when {
+                    b != null -> Image(
+                        bitmap = b,
+                        contentDescription = t.name,
+                        contentScale = ContentScale.Fit,
+                        filterQuality = FilterQuality.Medium,
+                        modifier = Modifier.fillMaxSize()
                     )
+                    failed -> Text("Preview tidak tersedia", color = Muted, textAlign = TextAlign.Center)
+                    else -> CircularProgressIndicator()
                 }
-                Spacer(Modifier.height(16.dp))
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Button(onClick = onExport, modifier = Modifier.weight(1f)) { Text("Export png") }
-                    OutlinedButton(onClick = onImport, modifier = Modifier.weight(1f)) { Text("Import png") }
-                }
+            }
+            if (!engine.connected) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "Preview contoh (engine belum tersambung)",
+                    fontSize = 12.sp, color = Muted,
+                    modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center
+                )
+            }
+            Spacer(Modifier.height(16.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Button(onClick = onExport, modifier = Modifier.weight(1f)) { Text("Export png") }
+                OutlinedButton(onClick = onImport, modifier = Modifier.weight(1f)) { Text("Import png") }
             }
         }
     }
