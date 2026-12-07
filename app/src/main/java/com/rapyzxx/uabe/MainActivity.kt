@@ -176,23 +176,32 @@ fun UabeApp() {
         }
     }
 
-    val openBundle = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) {
-            bundleUri = uri
-            bundleName = displayName(ctx, uri)
-            query = ""
-            scope.launch {
-                loading = true
-                allItems = try {
-                    withContext(Dispatchers.IO) { engine.listTextures(ctx, uri) }
-                } catch (e: Exception) {
-                    toast("Gagal membuka bundle: ${e.message}")
-                    emptyList()
-                }
-                loading = false
+    var openDialog by remember { mutableStateOf(false) }
+
+    fun load(uri: Uri) {
+        if (loading) return
+        loading = true
+        preview = null
+        query = ""
+        bundleUri = uri
+        bundleName = displayName(ctx, uri)
+        scope.launch {
+            allItems = try {
+                withContext(Dispatchers.IO) { engine.listTextures(ctx, uri) }
+                    .also { Recent.add(ctx, uri) }
+            } catch (e: Exception) {
+                toast("Gagal membuka bundle: ${e.message}")
+                emptyList()
             }
+            loading = false
         }
     }
+
+    val openBundle = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) load(uri)
+    }
+    // Saat aplikasi dibuka, muat file terakhir
+    LaunchedEffect(Unit) { Recent.list(ctx).firstOrNull()?.let { load(it) } }
     val saveBundle = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/octet-stream")
     ) { uri ->
@@ -256,7 +265,7 @@ fun UabeApp() {
                         Text(bn, fontSize = 13.sp, color = Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
-                TextButton(onClick = { openBundle.launch(arrayOf("*/*")) }) { Text("OPEN") }
+                TextButton(onClick = { openDialog = true }, enabled = !loading) { Text("OPEN") }
                 TextButton(
                     onClick = { saveBundle.launch(bundleName ?: "bundle") },
                     enabled = bundleUri != null
@@ -375,6 +384,14 @@ fun UabeApp() {
                 onImport = { startImport(p) }
             )
         }
+    }
+
+    if (openDialog) {
+        OpenDialog(
+            onPick = { openDialog = false; load(it) },
+            onBrowse = { openDialog = false; openBundle.launch(arrayOf("*/*")) },
+            onDismiss = { openDialog = false }
+        )
     }
 
     // Menu tekan lama
