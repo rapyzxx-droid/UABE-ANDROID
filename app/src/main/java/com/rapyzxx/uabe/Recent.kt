@@ -3,6 +3,8 @@ package com.rapyzxx.uabe
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -12,6 +14,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 
 /** Daftar bundle yang pernah dibuka; urutan pertama = terakhir dimuat. */
 object Recent {
@@ -42,11 +45,30 @@ object Recent {
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun OpenDialog(onPick: (Uri) -> Unit, onBrowse: () -> Unit, onDismiss: () -> Unit) {
+fun OpenDialog(onPick: (Uri) -> Unit, onRename: (Uri, String) -> Unit, onBrowse: () -> Unit, onDismiss: () -> Unit) {
     val ctx = LocalContext.current
     var files by remember { mutableStateOf(Recent.list(ctx).map { it to (Marks.alias(ctx, it) ?: displayName(ctx, it)) }) }
     var manage by remember { mutableStateOf(false) }
+    var editing by remember { mutableStateOf<Pair<Uri, String>?>(null) }
+    editing?.let { (uri, text) ->
+        AlertDialog(
+            onDismissRequest = { editing = null },
+            title = { Text("Ganti nama") },
+            text = { OutlinedTextField(value = text, onValueChange = { editing = uri to it }, singleLine = true) },
+            confirmButton = {
+                TextButton(onClick = {
+                    Marks.setAlias(ctx, uri, text)
+                    val shown = Marks.alias(ctx, uri) ?: displayName(ctx, uri)
+                    files = files.map { if (it.first == uri) uri to shown else it }
+                    onRename(uri, text)
+                    editing = null
+                }) { Text("Simpan") }
+            }
+        )
+        return
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Open bundle") },
@@ -55,7 +77,17 @@ fun OpenDialog(onPick: (Uri) -> Unit, onBrowse: () -> Unit, onDismiss: () -> Uni
                 files.forEach { (uri, name) ->
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Box(Modifier.weight(1f)) {
-                            ActionRow(name) { if (!manage) onPick(uri) }
+                            Text(
+                                name,
+                                fontSize = 18.sp,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .combinedClickable(
+                                        onClick = { if (!manage) onPick(uri) },
+                                        onLongClick = { editing = uri to name }
+                                    )
+                                    .padding(vertical = 14.dp)
+                            )
                         }
                         if (manage) TextButton(onClick = {
                             Recent.remove(ctx, uri)

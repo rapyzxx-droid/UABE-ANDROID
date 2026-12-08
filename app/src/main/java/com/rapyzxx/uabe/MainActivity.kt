@@ -300,7 +300,7 @@ fun UabeApp() {
                             text = { Text("Tentang") },
                             onClick = {
                                 menuOpen = false
-                                toast("UABE-ANDROID v1.0 (tampilan dulu)")
+                                toast("UABE-ANDROID v1.1")
                             }
                         )
                     }
@@ -357,16 +357,15 @@ fun UabeApp() {
                 OutlinedButton(onClick = { onlyMarks = !onlyMarks }) {
                     Text(if (onlyMarks) "★ Bookmark" else "☆ Bookmark")
                 }
-                Spacer(Modifier.width(10.dp))
-                OutlinedTextField(
-                    value = query,
-                    onValueChange = { query = it },
-                    modifier = Modifier.weight(1f),
-                    singleLine = true,
-                    placeholder = { Text("Cari nama") },
-                    shape = RoundedCornerShape(16.dp)
-                )
             }
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                singleLine = true,
+                placeholder = { Text("Cari nama") },
+                shape = RoundedCornerShape(16.dp)
+            )
 
             Spacer(Modifier.height(12.dp))
 
@@ -432,6 +431,7 @@ fun UabeApp() {
     if (openDialog) {
         OpenDialog(
             onPick = { openDialog = false; load(it) },
+            onRename = { u, _ -> if (u == bundleUri) alias = Marks.alias(ctx, u) },
             onBrowse = { openDialog = false; openBundle.launch(arrayOf("*/*")) },
             onDismiss = { openDialog = false }
         )
