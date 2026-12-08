@@ -45,7 +45,7 @@ object Recent {
 @Composable
 fun OpenDialog(onPick: (Uri) -> Unit, onBrowse: () -> Unit, onDismiss: () -> Unit) {
     val ctx = LocalContext.current
-    var files by remember { mutableStateOf(Recent.list(ctx).map { it to displayName(ctx, it) }) }
+    var files by remember { mutableStateOf(Recent.list(ctx).map { it to (Marks.alias(ctx, it) ?: displayName(ctx, it)) }) }
     var manage by remember { mutableStateOf(false) }
     AlertDialog(
         onDismissRequest = onDismiss,

@@ -176,6 +176,10 @@ fun UabeApp() {
         }
     }
 
+    var alias by remember { mutableStateOf<String?>(null) }
+    var renaming by remember { mutableStateOf<String?>(null) }
+    var marks by remember { mutableStateOf(emptySet<Long>()) }
+    var onlyMarks by remember { mutableStateOf(false) }
     var openDialog by remember { mutableStateOf(false) }
 
     fun load(uri: Uri) {
@@ -185,6 +189,9 @@ fun UabeApp() {
         query = ""
         bundleUri = uri
         bundleName = displayName(ctx, uri)
+        alias = Marks.alias(ctx, uri)
+        marks = Marks.bookmarks(ctx, displayName(ctx, uri))
+        onlyMarks = false
         scope.launch {
             allItems = try {
                 withContext(Dispatchers.IO) { engine.listTextures(ctx, uri) }
@@ -236,10 +243,10 @@ fun UabeApp() {
     }
 
     // Filter + sort di background, dengan debounce saat mengetik.
-    LaunchedEffect(allItems, query, sortMode) {
+    LaunchedEffect(allItems, query, sortMode, marks, onlyMarks) {
         if (query.isNotEmpty()) delay(150)
         val q = query.trim().lowercase()
-        val src = allItems
+        val src = if (onlyMarks) allItems.filter { it.id in marks } else allItems
         val mode = sortMode
         shown = withContext(Dispatchers.Default) {
             val f = if (q.isEmpty()) src else src.filter { it.nameLower.contains(q) }
@@ -267,7 +274,7 @@ fun UabeApp() {
             ) {
                 Column(Modifier.weight(1f)) {
                     Text("Unity Assets", fontSize = 20.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    val bn = bundleName
+                    val bn = alias ?: bundleName
                     if (bn != null) {
                         Text(bn, fontSize = 13.sp, color = Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
@@ -282,6 +289,13 @@ fun UabeApp() {
                         Icon(Icons.Default.MoreVert, contentDescription = "Menu")
                     }
                     DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                        if (bundleUri != null) DropdownMenuItem(
+                            text = { Text("Ganti nama") },
+                            onClick = {
+                                menuOpen = false
+                                renaming = alias ?: bundleName
+                            }
+                        )
                         DropdownMenuItem(
                             text = { Text("Tentang") },
                             onClick = {
@@ -340,6 +354,10 @@ fun UabeApp() {
                     }
                 }
                 Spacer(Modifier.width(10.dp))
+                OutlinedButton(onClick = { onlyMarks = !onlyMarks }) {
+                    Text(if (onlyMarks) "★ Bookmark" else "☆ Bookmark")
+                }
+                Spacer(Modifier.width(10.dp))
                 OutlinedTextField(
                     value = query,
                     onValueChange = { query = it },
@@ -393,6 +411,24 @@ fun UabeApp() {
         }
     }
 
+    val newName = renaming
+    if (newName != null) {
+        AlertDialog(
+            onDismissRequest = { renaming = null },
+            title = { Text("Ganti nama") },
+            text = { OutlinedTextField(value = newName, onValueChange = { renaming = it }, singleLine = true) },
+            confirmButton = {
+                TextButton(onClick = {
+                    bundleUri?.let {
+                        Marks.setAlias(ctx, it, newName)
+                        alias = Marks.alias(ctx, it)
+                    }
+                    renaming = null
+                }) { Text("Simpan") }
+            }
+        )
+    }
+
     if (openDialog) {
         OpenDialog(
             onPick = { openDialog = false; load(it) },
@@ -410,6 +446,10 @@ fun UabeApp() {
             title = { Text(a.name, fontSize = 22.sp) },
             text = {
                 Column {
+                    ActionRow(if (a.id in marks) "★ Hapus bookmark" else "☆ Bookmark") {
+                        actionItem = null
+                        bundleName?.let { marks = Marks.toggle(ctx, it, a.id) }
+                    }
                     ActionRow("Edit/Preview") { actionItem = null; preview = a }
                     ActionRow("Export png") { actionItem = null; startExport(a) }
                     ActionRow("Import png") { actionItem = null; startImport(a) }
