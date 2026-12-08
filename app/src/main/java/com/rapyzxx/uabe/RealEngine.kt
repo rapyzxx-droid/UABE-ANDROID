@@ -16,11 +16,18 @@ private fun decodeAstc(t: Tex, maxSize: Int): Bitmap {
         val m = android.graphics.Matrix().apply { preScale(1f, -1f) }
         return Bitmap.createBitmap(raw, 0, 0, t.width, t.height, m, true)
     }
-    // Unity 48..53 = ASTC RGB, 54..59 = RGBA; ukuran blok 4,5,6,8,10,12
-    require(t.format in 48..59) { "Format ${t.format} belum didukung" }
-    val glFormat = intArrayOf(0x93B0, 0x93B2, 0x93B4, 0x93B7, 0x93BB, 0x93BD)[(t.format - 48) % 6]
-    val block = intArrayOf(4, 5, 6, 8, 10, 12)[(t.format - 48) % 6]
-    val bytes = (t.width + block - 1) / block * ((t.height + block - 1) / block) * 16
+    // Unity 34 = ETC1, 45 = ETC2 RGB, 47 = ETC2 RGBA, 48..59 = ASTC
+    val astc = t.format in 48..59
+    val block = if (astc) intArrayOf(4, 5, 6, 8, 10, 12)[(t.format - 48) % 6] else 4
+    val glFormat = when {
+        astc -> intArrayOf(0x93B0, 0x93B2, 0x93B4, 0x93B7, 0x93BB, 0x93BD)[(t.format - 48) % 6]
+        t.format == 34 -> 0x8D64
+        t.format == 45 -> 0x9274
+        t.format == 47 -> 0x9278
+        else -> error("Format ${t.format} belum didukung")
+    }
+    val blockBytes = if (astc || t.format == 47) 16 else 8
+    val bytes = (t.width + block - 1) / block * ((t.height + block - 1) / block) * blockBytes
     val scale = minOf(1f, maxSize.toFloat() / maxOf(t.width, t.height))
     val w = maxOf(1, (t.width * scale).toInt())
     val h = maxOf(1, (t.height * scale).toInt())
@@ -32,7 +39,7 @@ private fun decodeAstc(t: Tex, maxSize: Int): Bitmap {
         EGL14.EGL_RED_SIZE, 8, EGL14.EGL_GREEN_SIZE, 8, EGL14.EGL_BLUE_SIZE, 8, EGL14.EGL_ALPHA_SIZE, 8,
         EGL14.EGL_NONE), 0, cfg, 0, 1, IntArray(1), 0)
     val ctx = EGL14.eglCreateContext(dpy, cfg[0], EGL14.EGL_NO_CONTEXT,
-        intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE), 0)
+        intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 3, EGL14.EGL_NONE), 0)
     val surf = EGL14.eglCreatePbufferSurface(dpy, cfg[0],
         intArrayOf(EGL14.EGL_WIDTH, w, EGL14.EGL_HEIGHT, h, EGL14.EGL_NONE), 0)
     try {
@@ -59,7 +66,7 @@ private fun decodeAstc(t: Tex, maxSize: Int): Bitmap {
         val data = ByteBuffer.allocateDirect(bytes)
         data.put(t.data.duplicate().apply { position(0); limit(bytes) }).position(0)
         GLES20.glCompressedTexImage2D(GLES20.GL_TEXTURE_2D, 0, glFormat, t.width, t.height, 0, bytes, data)
-        check(GLES20.glGetError() == 0) { "GPU menolak tekstur ASTC" }
+        check(GLES20.glGetError() == 0) { "GPU menolak format ${t.format}" }
 
         val quad = ByteBuffer.allocateDirect(32).order(ByteOrder.nativeOrder()).asFloatBuffer()
         quad.put(floatArrayOf(-1f, -1f, 1f, -1f, -1f, 1f, 1f, 1f)).position(0)

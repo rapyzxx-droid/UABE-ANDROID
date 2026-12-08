@@ -301,7 +301,7 @@ fun UabeApp() {
                             text = { Text("Tentang") },
                             onClick = {
                                 menuOpen = false
-                                toast("UABE-ANDROID v1.4")
+                                toast("UABE-ANDROID v1.5")
                             }
                         )
                     }
