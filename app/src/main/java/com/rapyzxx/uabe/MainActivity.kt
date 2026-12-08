@@ -248,13 +248,14 @@ fun UabeApp() {
         val q = query.trim().lowercase()
         val src = if (onlyMarks) allItems.filter { it.id in marks } else allItems
         val mode = sortMode
+        val pinned = marks
         shown = withContext(Dispatchers.Default) {
             val f = if (q.isEmpty()) src else src.filter { it.nameLower.contains(q) }
             when (mode) {
                 SortMode.NAME -> f.sortedBy { it.nameLower }
                 SortMode.SIZE -> f.sortedByDescending { it.size }
                 SortMode.ID -> f.sortedBy { it.id }
-            }
+            }.sortedByDescending { it.id in pinned } // bookmark selalu di atas
         }
     }
 
@@ -300,7 +301,7 @@ fun UabeApp() {
                             text = { Text("Tentang") },
                             onClick = {
                                 menuOpen = false
-                                toast("UABE-ANDROID v1.3")
+                                toast("UABE-ANDROID v1.4")
                             }
                         )
                     }
@@ -390,7 +391,7 @@ fun UabeApp() {
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     items(shown, key = { it.id }, contentType = { "tex" }) { t ->
-                        TexRow(t, onClick = onRowClick, onLong = onRowLong)
+                        TexRow(t, marked = t.id in marks, onClick = onRowClick, onLong = onRowLong)
                     }
                 }
             }
@@ -474,7 +475,7 @@ fun ActionRow(label: String, onClick: () -> Unit) {
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun TexRow(t: TexItem, onClick: (TexItem) -> Unit, onLong: (TexItem) -> Unit) {
+fun TexRow(t: TexItem, marked: Boolean, onClick: (TexItem) -> Unit, onLong: (TexItem) -> Unit) {
     Row(
         Modifier
             .fillMaxWidth()
@@ -495,7 +496,7 @@ fun TexRow(t: TexItem, onClick: (TexItem) -> Unit, onLong: (TexItem) -> Unit) {
         }
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
-            Text(t.name, fontSize = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(if (marked) "★ ${t.name}" else t.name, fontSize = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(t.subtitle, fontSize = 13.sp, color = Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         Spacer(Modifier.width(10.dp))
