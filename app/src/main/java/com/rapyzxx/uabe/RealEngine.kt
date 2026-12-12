@@ -8,8 +8,45 @@ import android.opengl.*
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
-/** Dekode ASTC lewat GPU HP (OpenGL offscreen). Alpha ditampilkan solid. */
+/**
+ * Dekode tekstur untuk preview/export. Coba GPU dulu (cepat); kalau GPU HP menolak
+ * (tidak ada dukungan ASTC, ukuran blok tidak didukung, dll.) pakai dekoder software.
+ */
 private fun decodeAstc(t: Tex, maxSize: Int): Bitmap {
+    try {
+        return decodeGpu(t, maxSize)
+    } catch (e: Throwable) {
+        if (t.format !in 48..59) throw e
+        return decodeAstcSoft(t, maxSize)
+    }
+}
+
+/** Dekode ASTC murni software (tanpa GPU). Alpha ditampilkan solid, sama seperti jalur GPU. */
+private fun decodeAstcSoft(t: Tex, maxSize: Int): Bitmap {
+    val bs = intArrayOf(4, 5, 6, 8, 10, 12)[(t.format - 48) % 6]
+    val need = (t.width + bs - 1) / bs * ((t.height + bs - 1) / bs) * 16
+    check(t.data.limit() >= need) { "Data tekstur kurang (${t.data.limit()} < $need)" }
+    val raw = ByteArray(need)
+    t.data.duplicate().apply { position(0); limit(need) }.get(raw)
+    val px = AstcSoft.decode(raw, 0, t.width, t.height, bs, bs)
+    // Data Unity mulai dari baris bawah -> balik vertikal, alpha dibuat solid
+    val out = IntArray(px.size)
+    for (y in 0 until t.height) {
+        val src = (t.height - 1 - y) * t.width
+        val dst = y * t.width
+        for (x in 0 until t.width) out[dst + x] = px[src + x] or (0xFF shl 24)
+    }
+    val bmp = Bitmap.createBitmap(t.width, t.height, Bitmap.Config.ARGB_8888)
+    bmp.setPixels(out, 0, t.width, 0, 0, t.width, t.height)
+    val scale = minOf(1f, maxSize.toFloat() / maxOf(t.width, t.height))
+    if (scale >= 1f) return bmp
+    val w = maxOf(1, (t.width * scale).toInt())
+    val h = maxOf(1, (t.height * scale).toInt())
+    return Bitmap.createScaledBitmap(bmp, w, h, true).also { if (it !== bmp) bmp.recycle() }
+}
+
+/** Dekode lewat GPU HP (OpenGL offscreen). Alpha ditampilkan solid. */
+private fun decodeGpu(t: Tex, maxSize: Int): Bitmap {
     if (t.format == 4) { // RGBA32 hasil import
         val raw = Bitmap.createBitmap(t.width, t.height, Bitmap.Config.ARGB_8888)
         raw.copyPixelsFromBuffer(t.data.duplicate())
