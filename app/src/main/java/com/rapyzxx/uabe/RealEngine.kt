@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.opengl.*
+import android.provider.DocumentsContract
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
@@ -150,9 +151,17 @@ object RealEngine : BundleEngine {
 
     override fun importPng(ctx: Context, item: TexItem, src: Uri): String {
         val bytes = source ?: return "Belum ada bundle"
-        val t = textures.getValue(item.id)
-        val png = ctx.contentResolver.openInputStream(src)!!.use { BitmapFactory.decodeStream(it) }
+        val neu = withImage(ctx, bytes, textures.getValue(item.id), src)
             ?: return "PNG tidak bisa dibaca"
+        textures = readTextures(neu).associateBy { it.id }
+        source = neu
+        return "Import berhasil. Tekan EXPORT untuk menyimpan"
+    }
+
+    /** Hasil bundle baru dengan satu tekstur diganti gambar; null jika gambar tidak terbaca. */
+    private fun withImage(ctx: Context, bytes: ByteArray, t: Tex, src: Uri): ByteArray? {
+        val png = ctx.contentResolver.openInputStream(src)!!.use { BitmapFactory.decodeStream(it) }
+            ?: return null
         val bmp = Bitmap.createScaledBitmap(png, t.width, t.height, true)
         val px = IntArray(t.width * t.height)
         bmp.getPixels(px, 0, t.width, 0, 0, t.width, t.height)
@@ -163,10 +172,38 @@ object RealEngine : BundleEngine {
             rgba[o++] = (c shr 16).toByte(); rgba[o++] = (c shr 8).toByte()
             rgba[o++] = c.toByte(); rgba[o++] = -1   // selalu solid
         }
-        val neu = replaceTexture(bytes, t, rgba)
-        textures = readTextures(neu).associateBy { it.id }
-        source = neu
-        return "Import berhasil. Tekan EXPORT untuk menyimpan"
+        return replaceTexture(bytes, t, rgba)
+    }
+
+    /**
+     * Satu gambar = satu salinan bundle: <folder>/<nama gambar>/<nama bundle>.
+     * Bundle yang sedang dibuka tidak diubah.
+     */
+    fun batchReplace(ctx: Context, item: TexItem, images: List<Uri>, tree: Uri, fileName: String): String {
+        val bytes = source ?: return "Belum ada bundle"
+        val t = textures.getValue(item.id)
+        val cr = ctx.contentResolver
+        fun create(parent: Uri, mime: String, name: String) =
+            DocumentsContract.createDocument(cr, parent, mime, name) ?: error("Tidak bisa membuat $name")
+        val top = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
+        val dir = DocumentsContract.Document.MIME_TYPE_DIR
+        var ok = 0
+        val failed = ArrayList<Int>()
+        images.forEachIndexed { i, img ->
+            try {
+                val neu = withImage(ctx, bytes, t, img) ?: error("gambar rusak")
+                // Nama folder = nama gambar tanpa format; kalau sudah ada, Android menambah (1), (2), ...
+                val label = displayName(ctx, img).substringBeforeLast('.').ifBlank { "${i + 1}" }
+                val sub = create(top, dir, label)
+                val out = create(sub, "application/octet-stream", fileName)
+                cr.openOutputStream(out, "wt")!!.use { it.write(neu) }
+                ok++
+            } catch (e: Throwable) {
+                failed.add(i + 1)
+            }
+        }
+        return "Batch selesai: $ok/${images.size} file" +
+            if (failed.isEmpty()) "" else " (gagal nomor ${failed.joinToString()})"
     }
     override fun saveBundle(ctx: Context, dest: Uri): String {
         // Dari memori, jadi aman walau tujuannya file yang sama

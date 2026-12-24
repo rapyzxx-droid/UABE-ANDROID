@@ -182,8 +182,14 @@ fun UabeApp() {
     var onlyMarks by remember { mutableStateOf(false) }
     var openDialog by remember { mutableStateOf(false) }
 
+    var batch by remember { mutableStateOf(false) }
+    var batchTarget by remember { mutableStateOf<TexItem?>(null) }
+    var batchImages by remember { mutableStateOf<List<Uri>>(emptyList()) }
+    var batchBusy by remember { mutableStateOf(false) }
+
     fun load(uri: Uri) {
         if (loading) return
+        batch = false
         loading = true
         preview = null
         query = ""
@@ -232,6 +238,35 @@ fun UabeApp() {
         }
     }
 
+    val batchFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { tree ->
+        val t = batchTarget
+        val images = batchImages
+        val name = bundleName
+        if (tree != null && t != null && name != null && images.isNotEmpty()) scope.launch {
+            batchBusy = true
+            val msg = withContext(Dispatchers.IO) {
+                try { RealEngine.batchReplace(ctx, t, images, tree, name) }
+                catch (e: Throwable) { "Gagal: ${e.message}" }
+            }
+            batchBusy = false
+            batch = false
+            toast(msg)
+        }
+    }
+    val batchPick = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isNotEmpty()) {
+            batchImages = uris.sortedBy { displayName(ctx, it).lowercase() }
+            toast("${uris.size} gambar dipilih, sekarang pilih folder hasil")
+            batchFolder.launch(null)
+        }
+    }
+    val batchOpen = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null && !loading) {
+            load(uri)
+            batch = true
+        }
+    }
+
     fun startExport(t: TexItem) {
         pending = t
         exportPng.launch(t.name + ".png")
@@ -260,7 +295,14 @@ fun UabeApp() {
     }
 
     // Lambda stabil -> baris yang tidak berubah di-skip saat scroll.
-    val onRowClick = remember { { t: TexItem -> preview = t } }
+    val onRowClick = remember {
+        { t: TexItem ->
+            if (batch) {
+                batchTarget = t
+                batchPick.launch(arrayOf("image/*"))
+            } else preview = t
+        }
+    }
     val onRowLong = remember { { t: TexItem -> actionItem = t } }
 
     Box(Modifier.fillMaxSize()) {
@@ -298,10 +340,18 @@ fun UabeApp() {
                             }
                         )
                         DropdownMenuItem(
+                            text = { Text("Batch replace") },
+                            enabled = !loading && !batchBusy,
+                            onClick = {
+                                menuOpen = false
+                                batchOpen.launch(arrayOf("*/*"))
+                            }
+                        )
+                        DropdownMenuItem(
                             text = { Text("Tentang") },
                             onClick = {
                                 menuOpen = false
-                                toast("UABE-ANDROID v1.5")
+                                toast("UABE-ANDROID v1.8")
                             }
                         )
                     }
@@ -370,8 +420,16 @@ fun UabeApp() {
 
             Spacer(Modifier.height(12.dp))
 
+            if (batch) Row(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Batch replace: cari nama, lalu ketuk", color = Accent, modifier = Modifier.weight(1f))
+                TextButton(onClick = { batch = false }, enabled = !batchBusy) { Text("Batal") }
+            }
+
             // Daftar Texture2D
-            if (loading) {
+            if (loading || batchBusy) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator()
                 }
